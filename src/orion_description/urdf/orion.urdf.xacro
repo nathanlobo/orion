@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="orion">
+  <xacro:arg name="upper_body_fixed" default="true"/>
+  <xacro:arg name="controller_parameters" default=""/>
+
+  <xacro:include filename="$(find orion_description)/urdf/materials.xacro"/>
+  <xacro:include filename="$(find orion_description)/urdf/inertials.xacro"/>
+  <xacro:include filename="$(find orion_description)/urdf/upper_body.xacro"/>
+  <xacro:include filename="$(find orion_description)/urdf/lower_body.xacro"/>
+  <xacro:include filename="$(find orion_description)/urdf/sensors.xacro"/>
+  <xacro:include filename="$(find orion_description)/urdf/ros2_control.xacro"/>
+
+  <xacro:box_link name="base_link" mass="2.0" sx="0.28" sy="0.24" sz="0.12"
+                  color="body_blue" xyz="0 0 0.02"/>
+
+  <xacro:if value="$(arg upper_body_fixed)">
+    <link name="world"/>
+    <joint name="world_to_base_link_joint" type="fixed">
+      <parent link="world"/>
+      <child link="base_link"/>
+      <origin xyz="0 0 0.95" rpy="0 0 0"/>
+    </joint>
+    <gazebo reference="world_to_base_link_joint">
+      <preserveFixedJoint>true</preserveFixedJoint>
+    </gazebo>
+  </xacro:if>
+
+  <xacro:upper_body/>
+  <xacro:lower_body upper_body_fixed="$(arg upper_body_fixed)"/>
+  <xacro:head_camera/>
+  <xacro:pelvis_imu/>
+  <xacro:ros2_control controller_parameters="$(arg controller_parameters)"
+                      upper_body_fixed="$(arg upper_body_fixed)"/>
+</robot>

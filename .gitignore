@@ -34,6 +34,7 @@ graphify-out/
 .env
 .env.*
 !.env.example
+.gemini/settings.json
 
 # --- Editors & OS ---
 .vscode/

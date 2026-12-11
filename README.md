@@ -1,11 +1,11 @@
 # Orion Humanoid Software System
 
-This is gonna include complete software system of the humanoid ORION. Currently it has an end-to-end voice command pipeline. A browser captures microphone audio and sends 16-bit PCM audio over WebSocket to a Node.js bridge. The bridge forwards the audio over TCP to a ROS 2 receiver, which transcribes it with faster-whisper. Recognized commands are converted into ROS 2 velocity and action messages.
+Orion is a ROS 2 software stack for a 30-DOF humanoid, with a browser-to-ROS voice pipeline, a modular robot description, Gazebo Harmonic simulation, and an experimental walking controller. The browser streams microphone audio through a Node.js bridge to ROS 2 for Faster-Whisper transcription. Transcripts are sent to Ollama for a spoken reply and, when enabled, a validated locomotion intent; Piper can speak the reply.
 
 ## Project status
 
-- The **voice pipeline** (browser → WebSocket bridge → ROS 2 → transcripts) and the **web dashboard** work end to end. Motion outputs (`/cmd_vel`, `/robot_action`) are **disabled by default** (`ORION_ENABLE_MOTION=1` re-enables them), so nothing physical or simulated can move unless you opt in.
-- The **Gazebo simulation is not yet complete.** Its launch files and keyboard walk-test node are being reworked, so the simulation steps below do not run yet. See [Gazebo simulation status](#gazebo-simulation-status).
+- The **voice pipeline** (browser → WebSocket bridge → ROS 2 → Faster-Whisper → Ollama → Piper) and web dashboard work end to end. Natural-language transcripts are sent to Ollama, which returns a validated speech reply and optional locomotion intent.
+- The **Gazebo Harmonic simulation** includes anchored upper-body and free-body 30-DOF modes, a simulated head camera and pelvis IMU, and the `orion_locomotion` walking controller. A 0.25 m walk goal has been exercised, but repeated trials have not established reliable upright completion; longer distances and real hardware are unverified. See [Gazebo simulation](#gazebo-simulation) and the [project status and verification notes](docs/PROJECT_STATUS.md).
 - Everything else in this README is a complete setup guide for the project as it exists today. Follow [Setup overview](#setup-overview) to set up every component.
 
 ## Architecture
@@ -24,16 +24,18 @@ ROS 2 audio_receiver (:50005)
        | /speech_to_text
        v
 ROS 2 command_parser
-       |                         |                          |
-       | /cmd_vel (disabled       | /robot_action (disabled  | /llm_prompt (conversation:
-       |  by default)             |  by default)             |  greetings + anything
-       v                         v                          |  that is not a motion cmd)
-Robot motion controller      Robot action state              v
-(stopped unless              (stopped unless          ROS 2 llm_brain (Ollama)
- ORION_ENABLE_MOTION=1)       ORION_ENABLE_MOTION=1)         |
-                                                             | /llm_response
-                                                             v
-                                                      ROS 2 tts_node (Piper)
+       |
+       | /llm_prompt (all non-empty transcripts)
+       v
+ ROS 2 llm_brain (Ollama)
+       |                         |
+       | /llm_response           | /orion/locomotion_goal + /cmd_vel
+       v                         v
+ ROS 2 tts_node (Piper)     orion_locomotion
+                                  |
+                                  | /joint_group_position_controller/commands
+                                  v
+                          Gazebo 30-DOF robot
 ```
 
 ## Requirements
@@ -49,7 +51,7 @@ Robot motion controller      Robot action state              v
 - Python 3.10 or newer
 - `python3-pip` and `python3-venv`
 - Node.js 20.9 or newer and npm (For web dashboard)
-- Gazebo: ROS-Gazebo integration (`ros-jazzy-ros-gz`) for simulation, still in Work in progress
+- Gazebo Harmonic with ROS 2 Jazzy integration (`ros-jazzy-ros-gz` and `ros-jazzy-gz-ros2-control`)
 
 ## Setup overview
 
@@ -61,6 +63,7 @@ Follow these steps in order to set up every part of the Orion project from a fre
 4. [Download the TTS model](#download-the-tts-model)
 5. [Install Node.js and the web application](#install-the-web-application)
 6. [Run the primary voice pipeline](#run-the-primary-voice-pipeline) and [verify the pipeline](#verify-the-pipeline)
+7. For simulation setup, follow [Gazebo simulation](#gazebo-simulation).
 
 ## Where everything runs
 
@@ -74,6 +77,8 @@ The project spans two operating systems. Placement matters more than the command
 | 4 | `command_parser` | **WSL** — Terminal 2 | `ros2 run orion_voice command_parser` |
 | 5 | Dashboard + audio bridge (`server.js`) | **WSL** — Terminal 3 | `npm run dev` |
 | 6 | Browser | Same machine (`http://localhost:3000`) or another device on the LAN (`http://<wsl-host-ip>:3000`) | allow mic, click **Start Live Microphone Stream** |
+| 7 | Gazebo Harmonic | **WSL** — Terminal 5 | `ros2 launch orion_gazebo orion_gazebo.launch.py upper_body_fixed:=false` |
+| 8 | Walking controller | **WSL** — Terminal 6 | `ros2 launch orion_locomotion locomotion.launch.py` |
 
 Only step 1 is Windows. Every terminal numbered below is a **WSL** terminal, not PowerShell. The browser step is the only other thing that happens on Windows, and it behaves like any ordinary web page.
 
@@ -315,7 +320,7 @@ The web application contains the merged dashboard + bridge server (`server.js`):
 
 ## Run the primary voice pipeline
 
-Open **four to six** terminals, **all inside WSL**. You can open them with `wsl` from PowerShell, or with a VS Code window using the WSL extension — but every command below runs in Ubuntu, not PowerShell itself. In each ROS terminal, source both ROS 2 and the workspace:
+Open the terminals needed for your chosen components, **all inside WSL**. You can open them with `wsl` from PowerShell, or with a VS Code window using the WSL extension — but every command below runs in Ubuntu, not PowerShell itself. In each ROS terminal, source both ROS 2 and the workspace:
 
 ```bash
 cd ~/orion
@@ -336,7 +341,7 @@ PYTHONUNBUFFERED=1 ros2 run orion_voice audio_receiver
 
 This node listens on TCP `0.0.0.0:50005`, transcribes English audio with faster-whisper (`tiny.en`, int8 on CPU), and publishes `/speech_to_text`. Speech is detected by an RMS threshold (`0.04`) with ~0.5 s of trailing silence ending an utterance; snippets shorter than 0.4 s are dropped and continuous speech is force-transcribed after 5 s.
 
-### Terminal 2 (WSL): command parser
+### Terminal 2 (WSL): transcript router
 
 ```bash
 cd ~/orion
@@ -345,11 +350,7 @@ source install/setup.bash
 ros2 run orion_voice command_parser
 ```
 
-This node splits transcripts two ways. Motion phrases stay local: `walk/move/go/step forward` → `+0.3 m/s`, `walk/move/go/step back` → `-0.3 m/s`, `turn/rotate left` → `+0.5 rad/s`, `turn/rotate right` → `-0.5 rad/s`, `stop/halt/freeze/don't move` → full stop. **Everything else is conversational and goes to the LLM:** `wave/hello` sends a greeting prompt to `/llm_prompt`, and any other text is forwarded verbatim so Ollama replies on `/llm_response` for `tts_node` to speak. Nothing is ever dropped. **Motion outputs are disabled by default:** unless `ORION_ENABLE_MOTION=1` is set, the node only logs `Motion suppressed ... would have published ...` and publishes **nothing** to `/cmd_vel` or `/robot_action` (LLM forwarding always works regardless). To re-enable motion (real robot or sim actuators):
-
-```bash
-ORION_ENABLE_MOTION=1 ros2 run orion_voice command_parser
-```
+Every non-empty transcript is forwarded unchanged to `/llm_prompt`; this node does not classify or publish motion commands.
 
 ### Terminal 3 (WSL): dashboard + audio bridge (one process)
 
@@ -370,7 +371,7 @@ The bridge and `audio_receiver` are configured to run in the same WSL environmen
 
 Open the URL printed by the server, usually `http://localhost:3000`. From another device on the same LAN, use `http://<wsl-host-ip>:3000` (find it with `hostname -I` inside WSL). Grant microphone permission, then click **Start Live Microphone Stream**.
 
-### Terminal 4 (WSL): LLM brain (Ollama) — optional, only for conversation
+### Terminal 4 (WSL): LLM brain (Ollama)
 
 ```bash
 cd ~/orion
@@ -379,9 +380,34 @@ source install/setup.bash
 ros2 run orion_voice llm_brain
 ```
 
-This node subscribes to `/llm_prompt`, calls the Windows Ollama at `http://<windows-host-ip>:11434/api/generate` (gateway from `ip route show default`) with model `llama3.2:1b`, and publishes replies on `/llm_response`. It expects Ollama running on Windows with `llama3.2:1b` pulled (see [Ollama setup](#ollama-setup)). If it logs `Failed to reach Windows Ollama`, Ollama is not running on Windows or port `11434` is unreachable from WSL. Skip this terminal if you only want motion commands and no spoken replies.
+This node calls Ollama's `/api/generate` endpoint with `llama3.2:1b` and JSON output mode. It publishes the validated `reply` on `/llm_response` and motion intents on `/orion/locomotion_goal` plus a corresponding `/cmd_vel`. The launch argument `enable_motion` defaults to `true`; set it to `false` to suppress walk/turn commands. Stop intents remain enabled. Ollama must be running on Windows with the model pulled (see [Ollama setup](#ollama-setup)).
 
-### Terminal 5 (WSL): watch LLM replies as text — optional
+### Terminal 5 (WSL): start full-body Gazebo
+
+```bash
+cd ~/orion
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+ros2 launch orion_gazebo orion_gazebo.launch.py upper_body_fixed:=false
+```
+
+### Terminal 6 (WSL): start the walking controller
+
+In another sourced terminal, run:
+
+```bash
+ros2 launch orion_locomotion locomotion.launch.py
+```
+
+The controller waits for all 30 `/joint_states` and a fresh `/imu` before
+publishing joint positions. It sends its 30-element array to
+`/joint_group_position_controller/commands`. The voice goal interface accepts
+JSON `{"action":"walk|turn|stop","distance_m":0.0,"angle_deg":0.0}` on
+`/orion/locomotion_goal`. This is an experimental open-loop gait with a
+sinusoidal center-of-mass shift and IMU PD corrections, not a validated ZMP
+controller; use it in Gazebo only.
+
+### Terminal 7 (WSL): watch LLM replies as text — optional
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -391,7 +417,7 @@ ros2 topic echo /llm_response
 
 Works even without speakers — useful for confirming the LLM answered before wiring up TTS. Skip if you don't need to see text replies.
 
-### Terminal 6 (WSL): speak replies out loud — optional
+### Terminal 8 (WSL): speak replies out loud — optional
 
 ```bash
 cd ~/orion
@@ -404,13 +430,10 @@ Needs the Piper model from [Download the TTS model](#download-the-tts-model) and
 
 ### Expected end-to-end flow
 
-1. You speak into the dashboard mic while streaming → `audio_receiver` transcribes → publishes `/speech_to_text`.
-2. `command_parser` reads `/speech_to_text`:
-   - Motion phrases (`walk forward`, `turn left`, `stop`, …) → local motion path (silent unless `ORION_ENABLE_MOTION=1`).
-   - `hello`/`wave` → greeting prompt to `/llm_prompt`.
-   - Anything else (`how are you?`, `what time is it`, …) → forwarded to `/llm_prompt`.
-3. `llm_brain` calls Ollama → publishes reply on `/llm_response`.
-4. `tts_node` (if running) speaks the reply via Piper + `paplay`.
+1. `audio_receiver` transcribes speech and publishes `/speech_to_text`.
+2. `command_parser` forwards the transcript to `/llm_prompt`.
+3. `llm_brain` calls Ollama, publishes the spoken reply on `/llm_response`, and publishes any structured locomotion intent.
+4. `orion_locomotion` executes walk/turn goals in full-body Gazebo mode; `tts_node` speaks the reply if running.
 
 Test by speaking into the mic, or skip the mic entirely by injecting a transcript:
 
@@ -418,14 +441,7 @@ Test by speaking into the mic, or skip the mic entirely by injecting a transcrip
 ros2 topic pub --once /speech_to_text std_msgs/msg/String "{data: 'how are you?'}"
 ```
 
-Expected log chain:
-
-- Terminal 2: `Received Speech Input: "how are you?"` → `Not a motion command, forwarding to LLM: "how are you?"`
-- Terminal 4: `Thinking about: "Answer briefly ... User said: how are you?"` → `Response: ...`
-- Terminal 5: prints the reply text
-- Terminal 6 (if running): `Synthesizing speech for: ...` → `Speaking...`
-
-Try `"hello"` too — Terminal 2 logs `Greeting heard: forwarding to LLM for a spoken reply` and the LLM answers with a greeting. Motion phrases never reach the LLM.
+Expected: the transcript is forwarded to `/llm_prompt`; the LLM publishes a short spoken response and any valid locomotion intent. All natural-language transcripts, including motion requests, go through Ollama.
 
 ## Verify the pipeline
 
@@ -453,19 +469,24 @@ ros2 topic echo /speech_to_text
 
 Expected: your words appear as `data: '...'`. If nothing appears, check Terminal 1 (`audio_receiver`) for `>>> STT Output ... <<<` — silence below the RMS threshold (`0.04`) or snippets under 0.4 s are dropped by design.
 
-### Test motion classification without moving anything
+### Test natural-language motion routing
 
-Motion publishing is disabled by default, but classification still logs. In a fourth terminal:
+With Ollama, Gazebo in `upper_body_fixed:=false` mode, and
+`orion_locomotion` running, watch the intent and command topics:
 
 ```bash
-# Watch what the parser would do (publishes nothing unless ORION_ENABLE_MOTION=1)
-ros2 topic echo /robot_action   # stays silent by default — expected
+# In separate terminals:
+ros2 topic echo /orion/locomotion_goal
+ros2 topic echo /joint_group_position_controller/commands
 
-# Inject a fake transcript directly (bypasses mic + STT)
-ros2 topic pub --once /speech_to_text std_msgs/msg/String "{data: 'turn left'}"
+# Inject a transcript in place of speech:
+ros2 topic pub --once /speech_to_text std_msgs/msg/String \
+  "{data: 'walk forward twenty centimeters'}"
 ```
 
-Expected in Terminal 2 (`command_parser`): `Received Speech Input: "turn left"`, then `Exec: Turning Left (0.5 rad/s)`, then `Motion suppressed (ORION_ENABLE_MOTION=0): would have published ACTION: TURNING_LEFT`. `/robot_action` stays silent and nothing moves.
+Expected: Ollama publishes a bounded JSON goal on `/orion/locomotion_goal`,
+`orion_locomotion` publishes 30 joint targets, and Gazebo moves the robot.
+Results depend on the experimental gait and simulation contacts.
 
 ### Test conversation end to end (speech → Ollama → spoken reply)
 
@@ -489,14 +510,16 @@ Then speak into the dashboard mic while streaming, or inject a transcript direct
 ros2 topic pub --once /speech_to_text std_msgs/msg/String "{data: 'how are you?'}"
 ```
 
-Expected chain in the logs:
+Expected chain:
 
-1. Terminal 2 (`command_parser`): `Received Speech Input: "how are you?"` → `Not a motion command, forwarding to LLM: "how are you?"`
-2. Terminal A (`llm_brain`): `Thinking about: "Answer briefly ... User said: how are you?"` → `Response: ...`
-3. Terminal B (`/llm_response` echo): prints the reply text
-4. Terminal C (`tts_node`, if running): `Synthesizing speech for: ...` → `Speaking...`
+1. `/speech_to_text` text is forwarded to `/llm_prompt`.
+2. `llm_brain` publishes the validated natural-language reply on `/llm_response`.
+3. `/llm_response` echo prints the reply; `tts_node` speaks it if running.
 
-Try `"hello"` too: Terminal 2 logs `Greeting heard: forwarding to LLM for a spoken reply` and the LLM answers with a greeting. Motion phrases (`walk forward`, `turn left`, `stop`) never reach the LLM — they stay on the motion path above. If Terminal A logs `Failed to reach Windows Ollama`, Ollama is not running on Windows or port `11434` is unreachable — go back to Ollama setup Step 3.
+Try `"walk forward a meter"`, `"turn left 90 degrees"`, `"stop"`, and
+`"how are you?"`. Every phrase reaches the LLM; only validated walk/turn/stop
+JSON is sent to locomotion. If Ollama is unreachable, the LLM node publishes
+a spoken connection-error reply and does not issue a motion goal.
 
 ### Test the wake-word chain without speaking
 
@@ -515,17 +538,21 @@ ros2 topic pub --once /audio_in std_msgs/msg/String "{data: 'Hey Robot'}"
 
 Expected: Terminal A logs `WAKE WORD DETECTED!`, Terminal B prints the greeting prompt. Anything without the exact case-sensitive `Hey Robot` logs `Ignoring background noise...` and publishes nothing. Chain it into the LLM test below by also running `llm_brain` (it subscribes to `/llm_prompt`).
 
-The voice-command package classifies transcripts, but motion publishing is **disabled by default** (`ORION_ENABLE_MOTION=1` re-enables it), and nothing is connected to a physical robot controller yet. See [Gazebo simulation status](#gazebo-simulation-status).
+The voice pipeline's `enable_motion` launch argument defaults to `true`.
+This motion path is intended for Gazebo only; it is not connected to a
+hardware safety layer.
 
 ## ROS topics
 
 | Topic | Type | Publisher | Subscriber | Purpose |
 | --- | --- | --- | --- | --- |
 | `/speech_to_text` | `std_msgs/msg/String` | `audio_receiver` | `command_parser` | Whisper transcript |
-| `/cmd_vel` | `geometry_msgs/msg/Twist` | `command_parser` (only if `ORION_ENABLE_MOTION=1`) | motion controller (none connected) | Velocity command |
-| `/robot_action` | `std_msgs/msg/String` | `command_parser` (only if `ORION_ENABLE_MOTION=1`) | — | Action status string |
+| `/cmd_vel` | `geometry_msgs/msg/Twist` | `llm_brain` | `orion_locomotion` | Manual velocity input / equivalent intent |
+| `/orion/locomotion_goal` | `std_msgs/msg/String` | `llm_brain` | `orion_locomotion` | JSON walk, turn, or stop goal |
+| `/joint_group_position_controller/commands` | `std_msgs/msg/Float64MultiArray` | `orion_locomotion` | Gazebo position controller | 30 ordered joint targets |
+| `/imu` | `sensor_msgs/msg/Imu` | Gazebo bridge | `orion_locomotion` | Simulated pelvis orientation and angular velocity |
 | `/audio_in` | `std_msgs/msg/String` | `audio_simulator`, `mic_publisher` | `wake_word` | Simulated audio/wake-word input |
-| `/llm_prompt` | `std_msgs/msg/String` | `wake_word`, `command_parser` | `llm_brain` | Prompt for Ollama |
+| `/llm_prompt` | `std_msgs/msg/String` | `wake_word`, `command_parser` | `llm_brain` | Transcript/prompt for Ollama |
 | `/llm_response` | `std_msgs/msg/String` | `llm_brain` | `tts_node` | Text for speech synthesis |
 
 The browser sends raw PCM through the TCP receiver path; it does not publish raw audio to `/audio_in`.
@@ -539,13 +566,16 @@ web/app/page.tsx                              Browser microphone client
 web/server.js                                 Merged dashboard + WebSocket-to-TCP bridge
 src/voice/voice/
   audio_receiver_node.py                      PCM receiver and faster-whisper STT
-  command_parser.py                           Transcript-to-command parser
+  command_parser.py                           Transcript-to-LLM router
   audio_publisher.py                          Mock /audio_in publisher
   mic_publisher.py                            Local microphone simulator
   wake_word_node.py                           Wake-word bridge
   llm_node.py                                 Ollama client
   tts_node.py                                 Piper TTS client
   test_whisper.py                             Standalone faster-whisper smoke test (no ROS)
+src/orion_locomotion/orion_locomotion/
+  gait.py                                     Two-link IK and experimental gait poses
+  walking_controller.py                       50 Hz IMU-aware Gazebo controller
 ```
 
 ## Ollama setup
@@ -576,7 +606,7 @@ Expected output contains `"name":"llama3.2:1b"`. If it returns `curl: (7) Failed
 
 **Step 4 — WSL:** run the nodes that use Ollama. These are the same commands as in [Run the primary voice pipeline](#run-the-primary-voice-pipeline):
 
-- Terminal 4: `ros2 run orion_voice llm_brain` (optional — only for conversation)
+- Terminal 4: `ros2 run orion_voice llm_brain`
 - Terminal 5: `ros2 topic echo /llm_response` (optional — watch replies as text)
 - Terminal 6: `ros2 run orion_voice tts_node` (optional — speak replies out loud)
 
@@ -590,63 +620,143 @@ source install/setup.bash
 
 Skip Step 4 entirely if you do not plan to use the LLM/conversation path at all.
 
-## Gazebo simulation status
+## Gazebo simulation
 
-**The Gazebo simulation is not yet complete.** The simulation launch files (`voice_test_gazebo.launch.py`, `orion_walk_test.launch.py`) and the keyboard walk-test node (`voice/orion_walk_test.py`) are being reworked and are not in the repository at the moment, so the `ros2 launch` and `ros2 run orion_voice orion_walk_test` commands shown below do not run yet. The voice pipeline, dashboard, bridge, TTS, and Ollama nodes are unaffected.
+The `orion_description` package contains a modular Xacro robot model, and
+`orion_gazebo` provides a Gazebo Harmonic world, controllers, camera/IMU
+bridges, and launch files. The full-body model has 30 commanded
+joints: waist (2), neck (2), arms (7 each), and legs (6 each). Upper-body test
+mode keeps the legs rendered but fixes their joints, exposing only the 18
+upper-body joints. Each gripper has one actuated prismatic joint and a URDF
+mimic joint for the second finger.
 
-### What exists today
+> **Gripper limitation:** Gazebo currently warns that the selected physics
+> backend does not create the URDF mimic constraint. Symmetric physical movement
+> of the second finger is therefore not verified; do not rely on the gripper
+> geometry for contact testing yet.
 
-- `src/voice/worlds/voice_test_world.sdf` — a minimal test world with a ground plane, a sun, and physics.
-- `src/voice/models/voice_test_bot.sdf` — a small differential-drive test robot. It is a disposable test model, not Orion or a description of the final robot. The Gazebo DiffDrive system limits simulated speed to 0.5 m/s and turning speed to 1.0 rad/s.
-- `src/voice/models/orion_walk_test.sdf` — a primitive eight-joint biped test model.
-- The Gazebo dependencies `ros_gz_sim` and `ros_gz_bridge`, declared in `package.xml`.
+### Install dependencies
 
-### What is still missing
-
-- The `voice_test_gazebo.launch.py` and `orion_walk_test.launch.py` launch files, and the `voice/orion_walk_test.py` keyboard controller.
-- A ROS-Gazebo bridge from the voice pipeline's `/cmd_vel` into the simulation. Even when complete, the simulation is planned to be driven directly through Gazebo Transport first.
-- Balance feedback for the biped gait. The gait is open-loop, so falling is expected; it is not a validated walking controller or a model of the final robot.
-
-### Simulation prerequisites
-
-Install Gazebo Harmonic and the ROS 2 Jazzy Gazebo integration if they are not already installed. Once ROS 2 is sourced, the `gz` command is on `PATH` (Gazebo Harmonic, `gz sim` 8.x):
+On ROS 2 Jazzy, install the simulator and control dependencies if needed:
 
 ```bash
 sudo apt update
-sudo apt install -y ros-jazzy-ros-gz
-source /opt/ros/jazzy/setup.bash
-gz sim --versions
+sudo apt install -y \
+  ros-jazzy-ros-gz \
+  ros-jazzy-gz-ros2-control \
+  ros-jazzy-ros2-controllers \
+  ros-jazzy-joint-state-publisher-gui \
+  ros-jazzy-rqt-image-view \
+  ros-jazzy-xacro
 ```
 
-### Planned workflow once the simulation is complete
+### Build
 
 ```bash
 cd ~/orion
 source /opt/ros/jazzy/setup.bash
-colcon build --packages-select orion_voice
+colcon build --symlink-install
 source install/setup.bash
-
-# Terminal 1 — Gazebo and the spawned robot (launch file not available yet)
-ros2 launch orion_voice orion_walk_test.launch.py
-
-# Terminal 2 — keyboard controller (node not available yet)
-ros2 run orion_voice orion_walk_test
 ```
 
-The keyboard controls are planned to be `W`/`S` for forward/backward, `A`/`D` for an experimental left/right stride bias, `Space` to stop the gait and command a neutral leg pose, and `Q` to exit the controller. Turning is not guaranteed, and falling is expected while the gait has no balance feedback.
+### Launch modes
 
-With the simulation running, drive commands are sent through Gazebo Transport, not ROS 2:
+Upper-body test mode is the default. It fixes `base_link` to Gazebo's `world`
+at 0.95 m, keeps the legs rendered with their joints fixed, and activates the
+18-joint upper-body controller:
 
 ```bash
-# Drive forward
-gz topic -t /cmd_vel -m gz.msgs.Twist \
-  -p "linear: {x: 0.3}, angular: {z: 0.0}"
-
-# Turn in place
-gz topic -t /cmd_vel -m gz.msgs.Twist \
-  -p "linear: {x: 0.0}, angular: {z: 0.5}"
-
-# Stop
-gz topic -t /cmd_vel -m gz.msgs.Twist \
-  -p "linear: {x: 0.0}, angular: {z: 0.0}"
+ros2 launch orion_gazebo orion_gazebo.launch.py upper_body_fixed:=true
 ```
+
+For free-body, full 30-DOF simulation, with all leg joints actuated:
+
+```bash
+ros2 launch orion_gazebo orion_gazebo.launch.py upper_body_fixed:=false
+```
+
+
+Upper-body mode starts `joint_state_broadcaster` and the 18-joint
+`upper_body_controller`. Free-body mode starts the broadcaster and the
+30-joint `joint_group_position_controller`, which is the command interface
+used by `orion_locomotion`.
+
+The pelvis IMU is bridged to `/imu` at 100 Hz. The tested locomotion goal is
+limited to 0.25 m; do not assume longer goals are safe or verified. Start the
+experimental gait controller in a separate sourced terminal:
+
+```bash
+ros2 launch orion_locomotion locomotion.launch.py
+```
+
+It eases into a crouched stance, then waits for fresh IMU data. A goal can be
+sent directly for a simulation smoke test:
+
+```bash
+ros2 topic pub --once /orion/locomotion_goal std_msgs/msg/String \
+  "{data: '{\"action\":\"walk\",\"distance_m\":0.2,\"angle_deg\":0.0}'}"
+```
+
+The controller uses analytical two-link IK, a sinusoidal CoM-shift heuristic,
+and bounded IMU PD corrections. It is not a validated ZMP/balance controller;
+falling, foot slip, and trajectory tracking errors remain possible. Run this
+controller in Gazebo only, not on physical hardware.
+
+After a goal completes or the IMU becomes stale, the controller commands a
+landing/double-support pose. It returns to `standing` only after fresh IMU and
+joint-state feedback meets tilt, angular-rate, and joint-tracking checks for a
+stability dwell; if recovery times out, it holds the support pose and rejects
+new movement. This is not contact-confirmed: the model has no foot-contact
+sensors, so the controller cannot verify that both feet are actually bearing
+weight. These safeguards do not make the gait reliably stable. See
+[project status and verification notes](docs/PROJECT_STATUS.md) before
+interpreting a completed command as a successful walk.
+
+Run only one simulation at a time: press `Ctrl+C` in any previous Gazebo launch
+terminal and wait for it to shut down before starting another. The controller
+manager uses global ROS names, so overlapping simulations can produce duplicate
+managers and spawner failures. Confirm both controllers are active before
+running the demo:
+
+```bash
+ros2 control list_controllers
+```
+
+Expected: `joint_state_broadcaster` and the mode-specific controller show
+`active`. The launch shuts down and reports an error if robot spawning or
+either controller spawner fails.
+
+### Try the motion demo and camera
+
+With the simulation running, use another terminal:
+
+```bash
+cd ~/orion
+source /opt/ros/jazzy/setup.bash
+source install/setup.bash
+ros2 run orion_gazebo upper_body_demo
+```
+
+The demo publishes a smooth eight-second trajectory to the neck, waist,
+shoulders, elbows, wrists, and grippers; the lower-body joints remain at zero.
+It exits after publishing the one-shot trajectory; Gazebo continues running.
+This command targets the default 18-joint upper-body controller. In full-body
+mode, pass the matching parameter so the demo includes all 30 joint names:
+
+```bash
+ros2 run orion_gazebo upper_body_demo --ros-args -p upper_body_fixed:=false
+```
+
+The simulated camera is bridged on `/head_camera/image_raw` and camera
+calibration on `/head_camera/camera_info`:
+
+```bash
+rqt_image_view /head_camera/image_raw
+ros2 topic echo --once /head_camera/camera_info
+ros2 topic echo --once /imu
+ros2 control list_controllers
+```
+
+Do not run the physical `camera_system` camera at the same time on the same ROS
+graph unless you remap one camera's topics, because both publish the same
+`/head_camera/*` contract.

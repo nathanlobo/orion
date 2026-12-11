@@ -1,0 +1,125 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="orion_upper_body">
+  <xacro:macro name="arm" params="prefix sign">
+    <xacro:sphere_link name="${prefix}_shoulder_yaw_link" mass="0.18" radius="0.045" color="joint_dark"/>
+    <joint name="${prefix}_shoulder_yaw_joint" type="revolute">
+      <parent link="torso_link"/><child link="${prefix}_shoulder_yaw_link"/>
+      <origin xyz="0 ${sign * 0.19} 0.34" rpy="0 0 0"/>
+      <axis xyz="0 0 1"/><limit lower="-2.6" upper="2.6" effort="45" velocity="2.5"/>
+      <dynamics damping="0.5" friction="0.1"/>
+    </joint>
+
+    <xacro:sphere_link name="${prefix}_shoulder_pitch_link" mass="0.18" radius="0.042" color="joint_dark"/>
+    <joint name="${prefix}_shoulder_pitch_joint" type="revolute">
+      <parent link="${prefix}_shoulder_yaw_link"/><child link="${prefix}_shoulder_pitch_link"/>
+      <axis xyz="0 1 0"/><limit lower="-2.2" upper="2.2" effort="45" velocity="2.5"/>
+      <dynamics damping="0.5" friction="0.1"/>
+    </joint>
+
+    <xacro:cylinder_link name="${prefix}_upper_arm_link" mass="0.75" radius="0.055" length="0.26"
+                         color="limb_gray" xyz="0 0 -0.13"/>
+    <joint name="${prefix}_shoulder_roll_joint" type="revolute">
+      <parent link="${prefix}_shoulder_pitch_link"/><child link="${prefix}_upper_arm_link"/>
+      <axis xyz="1 0 0"/><limit lower="-2.0" upper="2.0" effort="40" velocity="2.5"/>
+      <dynamics damping="0.6" friction="0.1"/>
+    </joint>
+
+    <xacro:cylinder_link name="${prefix}_forearm_link" mass="0.58" radius="0.047" length="0.23"
+                         color="limb_gray" xyz="0 0 -0.115"/>
+    <joint name="${prefix}_elbow_pitch_joint" type="revolute">
+      <parent link="${prefix}_upper_arm_link"/><child link="${prefix}_forearm_link"/>
+      <origin xyz="0 0 -0.26" rpy="0 0 0"/>
+      <axis xyz="1 0 0"/><limit lower="-0.15" upper="2.45" effort="32" velocity="2.8"/>
+      <dynamics damping="0.5" friction="0.1"/>
+    </joint>
+
+    <xacro:sphere_link name="${prefix}_wrist_pitch_link" mass="0.16" radius="0.035" color="joint_dark"/>
+    <joint name="${prefix}_wrist_pitch_joint" type="revolute">
+      <parent link="${prefix}_forearm_link"/><child link="${prefix}_wrist_pitch_link"/>
+      <origin xyz="0 0 -0.23" rpy="0 0 0"/>
+      <axis xyz="0 1 0"/><limit lower="-1.7" upper="1.7" effort="12" velocity="3.0"/>
+      <dynamics damping="0.3" friction="0.05"/>
+    </joint>
+
+    <xacro:sphere_link name="${prefix}_wrist_roll_link" mass="0.14" radius="0.033" color="joint_dark"/>
+    <joint name="${prefix}_wrist_roll_joint" type="revolute">
+      <parent link="${prefix}_wrist_pitch_link"/><child link="${prefix}_wrist_roll_link"/>
+      <axis xyz="0 0 1"/><limit lower="-2.8" upper="2.8" effort="10" velocity="3.2"/>
+      <dynamics damping="0.3" friction="0.05"/>
+    </joint>
+
+    <xacro:box_link name="${prefix}_hand_link" mass="0.28" sx="0.11" sy="0.08" sz="0.06"
+                    color="hand_orange" xyz="0 0 -0.04"/>
+    <joint name="${prefix}_hand_fixed_joint" type="fixed">
+      <parent link="${prefix}_wrist_roll_link"/><child link="${prefix}_hand_link"/>
+    </joint>
+
+    <xacro:box_link name="${prefix}_gripper_left_finger_link" mass="0.08" sx="0.035" sy="0.025" sz="0.09"
+                    color="hand_orange" xyz="0 0 -0.045"/>
+    <joint name="${prefix}_gripper_joint" type="prismatic">
+      <parent link="${prefix}_hand_link"/><child link="${prefix}_gripper_left_finger_link"/>
+      <origin xyz="0 ${sign * 0.0525} -0.04" rpy="0 0 0"/>
+      <axis xyz="0 ${sign} 0"/><limit lower="-0.025" upper="0" effort="15" velocity="0.08"/>
+      <dynamics damping="0.2" friction="0.05"/>
+    </joint>
+
+    <xacro:box_link name="${prefix}_gripper_right_finger_link" mass="0.08" sx="0.035" sy="0.025" sz="0.09"
+                    color="hand_orange" xyz="0 0 -0.045"/>
+    <joint name="${prefix}_gripper_mimic_joint" type="prismatic">
+      <parent link="${prefix}_hand_link"/><child link="${prefix}_gripper_right_finger_link"/>
+      <origin xyz="0 ${-sign * 0.0525} -0.04" rpy="0 0 0"/>
+      <axis xyz="0 ${sign} 0"/><limit lower="0" upper="0.025" effort="15" velocity="0.08"/>
+      <mimic joint="${prefix}_gripper_joint" multiplier="-1" offset="0"/>
+      <dynamics damping="0.2" friction="0.05"/>
+    </joint>
+  </xacro:macro>
+
+  <xacro:macro name="upper_body" params="">
+  <xacro:box_link name="pelvis_link" mass="2.2" sx="0.30" sy="0.26" sz="0.14"
+                  color="body_blue" xyz="0 0 0"/>
+  <joint name="base_to_pelvis_joint" type="fixed">
+    <parent link="base_link"/><child link="pelvis_link"/>
+  </joint>
+
+  <xacro:sphere_link name="waist_yaw_link" mass="0.28" radius="0.06" color="joint_dark"/>
+  <joint name="waist_yaw_joint" type="revolute">
+    <parent link="pelvis_link"/><child link="waist_yaw_link"/>
+    <origin xyz="0 0 0.10" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/><limit lower="-0.7" upper="0.7" effort="65" velocity="1.5"/>
+    <dynamics damping="2.0" friction="0.2"/>
+  </joint>
+
+  <xacro:box_link name="torso_link" mass="5.8" sx="0.30" sy="0.38" sz="0.42"
+                  color="body_blue" xyz="0 0 0.21"/>
+  <joint name="waist_pitch_joint" type="revolute">
+    <parent link="waist_yaw_link"/><child link="torso_link"/>
+    <origin xyz="0 0 0.04" rpy="0 0 0"/>
+    <axis xyz="0 1 0"/><limit lower="-0.55" upper="0.55" effort="65" velocity="1.5"/>
+    <dynamics damping="3.0" friction="0.2"/>
+  </joint>
+
+  <xacro:sphere_link name="neck_yaw_link" mass="0.16" radius="0.045" color="joint_dark"/>
+  <joint name="neck_yaw_joint" type="revolute">
+    <parent link="torso_link"/><child link="neck_yaw_link"/>
+    <origin xyz="0 0 0.44" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/><limit lower="-1.2" upper="1.2" effort="12" velocity="2.0"/>
+    <dynamics damping="0.4" friction="0.05"/>
+  </joint>
+
+  <xacro:sphere_link name="neck_pitch_link" mass="0.14" radius="0.04" color="joint_dark"/>
+  <joint name="neck_pitch_joint" type="revolute">
+    <parent link="neck_yaw_link"/><child link="neck_pitch_link"/>
+    <axis xyz="0 1 0"/><limit lower="-0.65" upper="0.65" effort="12" velocity="2.0"/>
+    <dynamics damping="0.4" friction="0.05"/>
+  </joint>
+
+  <xacro:sphere_link name="head_link" mass="1.1" radius="0.105" color="limb_gray"/>
+  <joint name="head_fixed_joint" type="fixed">
+    <parent link="neck_pitch_link"/><child link="head_link"/>
+    <origin xyz="0 0 0.12" rpy="0 0 0"/>
+  </joint>
+
+  <xacro:arm prefix="left" sign="1"/>
+  <xacro:arm prefix="right" sign="-1"/>
+  </xacro:macro>
+</robot>

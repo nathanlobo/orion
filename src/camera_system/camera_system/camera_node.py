@@ -1,14 +1,14 @@
 import math
-import time
 from pathlib import Path
+import time
 
 import cv2
+from cv_bridge import CvBridge
+from geometry_msgs.msg import Vector3Stamped
 import mediapipe as mp
 import numpy as np
 import rclpy
-from cv_bridge import CvBridge
 from rclpy.node import Node
-from geometry_msgs.msg import Vector3Stamped
 from sensor_msgs.msg import Image
 from std_msgs.msg import Float32
 
@@ -30,6 +30,7 @@ def _estimate_face_geometry(
     horizontal_bearing_rad = math.atan2(x_m, distance_m)
     vertical_bearing_rad = math.atan2(-y_m, distance_m)
     return distance_m, horizontal_bearing_rad, vertical_bearing_rad
+
 
 class CameraNode(Node):
     def __init__(self):
@@ -205,6 +206,7 @@ class CameraNode(Node):
             self.cap.release()
         super().destroy_node()
 
+
 def main(args=None):
     rclpy.init(args=args)
     node = CameraNode()
@@ -216,6 +218,7 @@ def main(args=None):
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
+
 
 if __name__ == '__main__':
     main()

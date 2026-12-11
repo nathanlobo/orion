@@ -1,10 +1,12 @@
 import socket
 import threading
+
+from faster_whisper import WhisperModel
 import numpy as np
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import String
-from faster_whisper import WhisperModel
+
 
 class FastAudioWhisperReceiverNode(Node):
     def __init__(self):
@@ -19,7 +21,7 @@ class FastAudioWhisperReceiverNode(Node):
 
         self.sample_rate = 16000
         self.audio_buffer = bytearray()
-        
+
         # Raised threshold to ignore room noise
         self.speech_threshold = 0.04
         self.silence_chunks = 0
@@ -68,7 +70,7 @@ class FastAudioWhisperReceiverNode(Node):
         if rms > self.speech_threshold:
             self.audio_buffer.extend(chunk)
             self.silence_chunks = 0
-            
+
             # Force transcription if user speaks continuously for > 5 seconds
             if len(self.audio_buffer) >= self.max_buffer_bytes:
                 self.get_logger().info('Max buffer limit reached! Transcribing immediately...')
@@ -97,16 +99,20 @@ class FastAudioWhisperReceiverNode(Node):
             language='en',
             vad_filter=True  # Filter out non-speech artifacts automatically
         )
-        transcription = " ".join([segment.text for segment in segments]).strip()
+        transcription = ' '.join([segment.text for segment in segments]).strip()
 
         if transcription:
-            self.get_logger().info(f'>>> STT Output ({len(self.audio_buffer)} bytes): "{transcription}" <<<')
+            self.get_logger().info(
+                f'>>> STT Output ({len(self.audio_buffer)} bytes): '
+                f'"{transcription}" <<<'
+            )
             msg = String()
             msg.data = transcription
             self.publisher_.publish(msg)
 
         self.audio_buffer = bytearray()
         self.silence_chunks = 0
+
 
 def main(args=None):
     rclpy.init(args=args)
@@ -118,6 +124,7 @@ def main(args=None):
     finally:
         node.destroy_node()
         rclpy.shutdown()
+
 
 if __name__ == '__main__':
     main()

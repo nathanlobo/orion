@@ -1,0 +1,72 @@
+<?xml version="1.0"?>
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="orion_lower_body">
+  <xacro:macro name="leg_joint"
+               params="name parent child upper_body_fixed xyz axis lower upper effort velocity">
+    <xacro:if value="${upper_body_fixed}">
+      <joint name="${name}" type="fixed">
+        <parent link="${parent}"/><child link="${child}"/>
+        <origin xyz="${xyz}" rpy="0 0 0"/>
+      </joint>
+    </xacro:if>
+    <xacro:unless value="${upper_body_fixed}">
+      <joint name="${name}" type="revolute">
+        <parent link="${parent}"/><child link="${child}"/>
+        <origin xyz="${xyz}" rpy="0 0 0"/>
+        <axis xyz="${axis}"/>
+        <limit lower="${lower}" upper="${upper}" effort="${effort}" velocity="${velocity}"/>
+        <dynamics damping="1.0" friction="0.15"/>
+      </joint>
+    </xacro:unless>
+  </xacro:macro>
+
+  <xacro:macro name="leg" params="prefix sign upper_body_fixed">
+    <xacro:sphere_link name="${prefix}_hip_yaw_link" mass="0.22" radius="0.055" color="joint_dark"/>
+    <xacro:leg_joint name="${prefix}_hip_yaw_joint" parent="pelvis_link"
+                     child="${prefix}_hip_yaw_link" upper_body_fixed="${upper_body_fixed}"
+                     xyz="0 ${sign * 0.12} -0.07" axis="0 0 1"
+                     lower="-0.75" upper="0.75" effort="80" velocity="1.8"/>
+
+    <xacro:sphere_link name="${prefix}_hip_pitch_link" mass="0.22" radius="0.052" color="joint_dark"/>
+    <xacro:leg_joint name="${prefix}_hip_pitch_joint" parent="${prefix}_hip_yaw_link"
+                     child="${prefix}_hip_pitch_link" upper_body_fixed="${upper_body_fixed}"
+                     xyz="0 0 0" axis="0 1 0"
+                     lower="-1.15" upper="1.15" effort="110" velocity="1.8"/>
+
+    <xacro:cylinder_link name="${prefix}_thigh_link" mass="2.6" radius="0.075" length="0.42"
+                         color="limb_gray" xyz="0 0 -0.21"/>
+    <xacro:leg_joint name="${prefix}_hip_roll_joint" parent="${prefix}_hip_pitch_link"
+                     child="${prefix}_thigh_link" upper_body_fixed="${upper_body_fixed}"
+                     xyz="0 0 0" axis="1 0 0"
+                     lower="-0.55" upper="0.55" effort="95" velocity="1.8"/>
+
+    <xacro:cylinder_link name="${prefix}_shin_link" mass="1.8" radius="0.06" length="0.42"
+                         color="limb_gray" xyz="0 0 -0.21"/>
+    <xacro:leg_joint name="${prefix}_knee_pitch_joint" parent="${prefix}_thigh_link"
+                     child="${prefix}_shin_link" upper_body_fixed="${upper_body_fixed}"
+                     xyz="0 0 -0.42" axis="0 1 0"
+                     lower="-0.05" upper="2.25" effort="110" velocity="2.0"/>
+
+    <xacro:sphere_link name="${prefix}_ankle_pitch_link" mass="0.20" radius="0.045" color="joint_dark"/>
+    <xacro:leg_joint name="${prefix}_ankle_pitch_joint" parent="${prefix}_shin_link"
+                     child="${prefix}_ankle_pitch_link" upper_body_fixed="${upper_body_fixed}"
+                     xyz="0 0 -0.42" axis="0 1 0"
+                     lower="-0.65" upper="0.65" effort="65" velocity="2.0"/>
+
+    <xacro:box_link name="${prefix}_foot_link" mass="0.72" sx="0.25" sy="0.14" sz="0.08"
+                    color="foot_black" xyz="0.055 0 0"/>
+    <xacro:leg_joint name="${prefix}_ankle_roll_joint" parent="${prefix}_ankle_pitch_link"
+                     child="${prefix}_foot_link" upper_body_fixed="${upper_body_fixed}"
+                     xyz="0 0 0" axis="1 0 0"
+                     lower="-0.45" upper="0.45" effort="55" velocity="2.0"/>
+    <gazebo reference="${prefix}_foot_link">
+      <mu1>1.3</mu1><mu2>1.3</mu2>
+      <kp>100000</kp><kd>1.0</kd>
+      <maxVel>0.1</maxVel><minDepth>0.001</minDepth>
+    </gazebo>
+  </xacro:macro>
+
+  <xacro:macro name="lower_body" params="upper_body_fixed">
+  <xacro:leg prefix="left" sign="1" upper_body_fixed="${upper_body_fixed}"/>
+  <xacro:leg prefix="right" sign="-1" upper_body_fixed="${upper_body_fixed}"/>
+  </xacro:macro>
+</robot>
